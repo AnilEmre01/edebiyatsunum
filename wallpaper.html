@@ -1,0 +1,700 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>18 FPS Dithered Forest Diorama (Direct Effect)</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            overflow: hidden;
+            background-color: #000;
+            user-select: none;
+        }
+
+        body, html {
+            width: 100%;
+            height: 100%;
+        }
+
+        #webgl-canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            position: absolute;
+            top: 0;
+            left: 0;
+        }
+    </style>
+    <script src="three.min.js"></script>
+</head>
+<body>
+
+    <canvas id="webgl-canvas"></canvas>
+
+    <script>
+        // --- 1. SİSTEM AYARLARI: 18 FPS & PİKSEL BLOK BOYUTU ---
+        const TARGET_FPS = 18;
+        const FRAME_INTERVAL = 1000 / TARGET_FPS;
+        const PIXEL_BLOCK_SIZE = 5.0; // 1080p için keskin 5x retro piksel boyutu
+
+        // --- 2. 3D SAHNE VE KAMERA ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x040c07);
+        scene.fog = new THREE.Fog(0x040c07, 45, 175);
+
+        // Kamera tam patika kesişimine odaklı (x=2.5, z=2.5)
+        const camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 0.1, 350);
+        camera.position.set(7.5, 7.0, 22.5);
+        camera.lookAt(2.5, 1.4, 2.5);
+
+        const renderer = new THREE.WebGLRenderer({
+            canvas: document.getElementById('webgl-canvas'),
+            antialias: true,
+            powerPreference: 'high-performance'
+        });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
+        // 1080p Sahne Belleği
+        let sceneBuffer = new THREE.WebGLRenderTarget(window.innerWidth, window.innerHeight, {
+            minFilter: THREE.LinearFilter,
+            magFilter: THREE.LinearFilter,
+            format: THREE.RGBAFormat
+        });
+
+        // --- 3. DOKULAR (BUMP SİLİNDİ, SADECE NEHİR VE IŞIK HALELERİ) ---
+        function createSoftRiverTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 128; canvas.height = 256;
+            const ctx = canvas.getContext('2d');
+
+            ctx.fillStyle = '#0f4477';
+            ctx.fillRect(0, 0, 128, 256);
+
+            for (let y = 0; y < 256; y += 4) {
+                const wave1 = Math.sin(y * 0.05) * 15;
+                const wave2 = Math.cos(y * 0.03) * 25;
+                const alpha = Math.sin(y * 0.08) * 0.22 + 0.22;
+                ctx.fillStyle = `rgba(130, 210, 255, ${alpha})`;
+                ctx.fillRect(30 + wave1, y, 45 + wave2 * 0.3, 3);
+                ctx.fillRect(75 - wave2 * 0.4, y, 35 + wave1 * 0.2, 2);
+            }
+
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+            tex.repeat.set(1, 3);
+            return tex;
+        }
+        const riverTex = createSoftRiverTexture();
+
+        function createSoftGlowTexture(r, g, b) {
+            const c = document.createElement('canvas');
+            c.width = 64; c.height = 64;
+            const ctx = c.getContext('2d');
+            const gr = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+            gr.addColorStop(0, `rgba(${r}, ${g}, ${b}, 1)`);
+            gr.addColorStop(0.3, `rgba(${r}, ${g}, ${b}, 0.5)`);
+            gr.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = gr;
+            ctx.fillRect(0, 0, 64, 64);
+            return new THREE.CanvasTexture(c);
+        }
+        const fireflyGlowTex = createSoftGlowTexture(255, 210, 95);
+        const moonGlowTex = createSoftGlowTexture(0, 160, 30);
+        const sunGlowTex = createSoftGlowTexture(255, 235, 170);
+
+        // --- 4. IŞIKLAR ---
+        const hemiLight = new THREE.HemisphereLight(0x529172, 0x153620, 1.5);
+        scene.add(hemiLight);
+
+        const sunLight = new THREE.DirectionalLight(0xfffae0, 2.8);
+        scene.add(sunLight);
+
+        const moonLight = new THREE.DirectionalLight(0x6eb88c, 0.0);
+        scene.add(moonLight);
+
+        const fireLight = new THREE.PointLight(0xff7711, 0, 15, 2);
+        fireLight.position.set(3.7, 1.2, 7.0);
+        scene.add(fireLight);
+
+        const windowLight = new THREE.PointLight(0xffaa22, 0, 9, 2);
+        windowLight.position.set(3.8, 2.2, 0.6);
+        scene.add(windowLight);
+
+        // --- 5. İKİ DEVASA DAĞ YAMACI ---
+        const mountainGroup = new THREE.Group();
+        const mountainMat = new THREE.MeshStandardMaterial({
+            color: 0x132a1e,
+            roughness: 0.9,
+            metalness: 0.05
+        });
+
+        const leftMtnGeo = new THREE.ConeGeometry(55, 52, 6);
+        const leftMtn = new THREE.Mesh(leftMtnGeo, mountainMat);
+        leftMtn.position.set(-42, 18, -85);
+        leftMtn.rotation.y = 0.4;
+        mountainGroup.add(leftMtn);
+
+        const rightMtnGeo = new THREE.ConeGeometry(58, 56, 6);
+        const rightMtn = new THREE.Mesh(rightMtnGeo, mountainMat);
+        rightMtn.position.set(45, 20, -90);
+        rightMtn.rotation.y = -0.3;
+        mountainGroup.add(rightMtn);
+
+        scene.add(mountainGroup);
+
+        // --- 6. ZEMİN (PÜRÜZSÜZ KADİFE ÇAYIR) ---
+        const groundMat = new THREE.MeshStandardMaterial({
+            color: 0x163e26,
+            roughness: 0.8,
+            metalness: 0.02
+        });
+        const ground = new THREE.Mesh(new THREE.PlaneGeometry(240, 240), groundMat);
+        ground.rotation.x = -Math.PI / 2;
+        scene.add(ground);
+
+        // --- 7. PATİKALAR ---
+        function createNaturalPath(points, baseWidth) {
+            const curve = new THREE.CatmullRomCurve3(points);
+            const segments = 45;
+            const curvePoints = curve.getPoints(segments);
+            const geo = new THREE.BufferGeometry();
+            const vertices = [];
+            const colors = [];
+            const indices = [];
+
+            const dirtColor = new THREE.Color(0x342215);
+            const grassColor = new THREE.Color(0x163e26);
+
+            for (let i = 0; i <= segments; i++) {
+                const pt = curvePoints[i];
+                const tangent = curve.getTangent(i / segments);
+                const normal = new THREE.Vector3(-tangent.z, 0, tangent.x).normalize();
+
+                const u = i / segments;
+                let taper = 1.0;
+                if (u < 0.25) taper = Math.sin((u / 0.25) * (Math.PI / 2));
+                else if (u > 0.75) taper = Math.sin(((1 - u) / 0.25) * (Math.PI / 2));
+
+                const curW = baseWidth * Math.max(0.08, taper);
+                const c = grassColor.clone().lerp(dirtColor, taper);
+
+                vertices.push(
+                    pt.x - normal.x * (curW / 2), 0.025, pt.z - normal.z * (curW / 2),
+                    pt.x + normal.x * (curW / 2), 0.025, pt.z + normal.z * (curW / 2)
+                );
+                colors.push(c.r, c.g, c.b, c.r, c.g, c.b);
+
+                if (i < segments) {
+                    const b = i * 2;
+                    indices.push(b, b + 1, b + 2);
+                    indices.push(b + 1, b + 3, b + 2);
+                }
+            }
+
+            geo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+            geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+            geo.setIndex(indices);
+            geo.computeVertexNormals();
+
+            return new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+                vertexColors: true,
+                roughness: 0.95
+            }));
+        }
+
+        scene.add(createNaturalPath([
+            new THREE.Vector3(3.7, 0, 2.5), new THREE.Vector3(2.6, 0, 4.2),
+            new THREE.Vector3(0.5, 0, 5.0), new THREE.Vector3(-3.5, 0, 4.6),
+            new THREE.Vector3(-7.5, 0, 4.0)
+        ], 1.15));
+
+        scene.add(createNaturalPath([
+            new THREE.Vector3(3.7, 0, 2.5), new THREE.Vector3(6.5, 0, 2.5),
+            new THREE.Vector3(7.8, 0, 0.8), new THREE.Vector3(9.8, 0, -0.6),
+            new THREE.Vector3(13.5, 0, -1.8), new THREE.Vector3(18.0, 0, -3.0),
+            new THREE.Vector3(23.5, 0, -4.5)
+        ], 1.1));
+
+        // --- 8. NEHİR ---
+        const riverCurve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(-14, 0.05, 25), new THREE.Vector3(-10, 0.05, 10),
+            new THREE.Vector3(-11, 0.05, -5), new THREE.Vector3(-6, 0.05, -20),
+            new THREE.Vector3(-8, 0.05, -45), new THREE.Vector3(-6, 0.05, -65)
+        ]);
+        const riverSegments = 50;
+        const riverWidth = 4.6;
+        const riverPoints = riverCurve.getPoints(riverSegments);
+        const riverGeo = new THREE.BufferGeometry();
+        const riverVertices = [];
+        const riverUvs = [];
+        const riverIndices = [];
+
+        for (let i = 0; i <= riverSegments; i++) {
+            const pt = riverPoints[i];
+            const tangent = riverCurve.getTangent(i / riverSegments);
+            const normal = new THREE.Vector3(-tangent.z, 0, tangent.x).normalize();
+
+            riverVertices.push(
+                pt.x - normal.x * (riverWidth / 2), pt.y, pt.z - normal.z * (riverWidth / 2),
+                pt.x + normal.x * (riverWidth / 2), pt.y, pt.z + normal.z * (riverWidth / 2)
+            );
+            riverUvs.push(0, i / riverSegments, 1, i / riverSegments);
+
+            if (i < riverSegments) {
+                const b = i * 2;
+                riverIndices.push(b, b + 1, b + 2);
+                riverIndices.push(b + 1, b + 3, b + 2);
+            }
+        }
+        riverGeo.setAttribute('position', new THREE.Float32BufferAttribute(riverVertices, 3));
+        riverGeo.setAttribute('uv', new THREE.Float32BufferAttribute(riverUvs, 2));
+        riverGeo.setIndex(riverIndices);
+        riverGeo.computeVertexNormals();
+
+        const riverMesh = new THREE.Mesh(riverGeo, new THREE.MeshStandardMaterial({
+            map: riverTex,
+            roughness: 0.25,
+            metalness: 0.1
+        }));
+        scene.add(riverMesh);
+
+        function isNearRiver(x, z, safeDist = 5.2) {
+            for (let i = 0; i <= riverSegments; i += 2) {
+                const pt = riverPoints[i];
+                if (Math.hypot(x - pt.x, z - pt.z) < safeDist) return true;
+            }
+            return false;
+        }
+
+        // --- 9. KULÜBE ---
+        const cabinGroup = new THREE.Group();
+        cabinGroup.position.set(4.5, 0, 0);
+
+        const cabinBodyMat = new THREE.MeshStandardMaterial({
+            color: 0x54321c,
+            roughness: 0.75
+        });
+        const cabinBody = new THREE.Mesh(new THREE.BoxGeometry(4.2, 2.6, 3.4), cabinBodyMat);
+        cabinBody.position.y = 1.3;
+        cabinGroup.add(cabinBody);
+
+        const roofMat = new THREE.MeshStandardMaterial({
+            color: 0x2c180e,
+            roughness: 0.8
+        });
+        const roof = new THREE.Mesh(new THREE.ConeGeometry(3.6, 1.8, 4), roofMat);
+        roof.rotation.y = Math.PI / 4; roof.position.y = 3.3; roof.scale.set(1.1, 1, 1.25);
+        cabinGroup.add(roof);
+
+        const door = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 1.7), new THREE.MeshStandardMaterial({ color: 0x1b0e06, roughness: 0.9 }));
+        door.position.set(-0.8, 0.85, 1.71);
+        cabinGroup.add(door);
+
+        const cabinWindowMat = new THREE.MeshBasicMaterial({ color: 0x15222b });
+        const cabinWindow = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.8), cabinWindowMat);
+        cabinWindow.position.set(0.9, 1.4, 1.71);
+        cabinGroup.add(cabinWindow);
+        scene.add(cabinGroup);
+
+        // --- 10. KAMP ATEŞİ & KALICI KÖZLER ---
+        const campfireGroup = new THREE.Group();
+        campfireGroup.position.set(3.7, 0, 7.0);
+
+        const logMat = new THREE.MeshStandardMaterial({
+            color: 0x361f11,
+            roughness: 0.8
+        });
+        const logGeo = new THREE.CylinderGeometry(0.32, 0.36, 2.8, 7);
+
+        const leftLog = new THREE.Mesh(logGeo, logMat);
+        leftLog.rotation.z = Math.PI / 2; leftLog.rotation.y = -0.4;
+        leftLog.position.set(-1.8, 0.25, 2.0);
+        campfireGroup.add(leftLog);
+
+        const rightLog = new THREE.Mesh(logGeo, logMat);
+        rightLog.rotation.z = Math.PI / 2; rightLog.rotation.y = 0.4;
+        rightLog.position.set(1.8, 0.25, 2.0);
+        campfireGroup.add(rightLog);
+
+        const stoneMat = new THREE.MeshStandardMaterial({ color: 0x3d4740, roughness: 0.85 });
+        for (let i = 0; i < 8; i++) {
+            const angle = (i / 8) * Math.PI * 2;
+            const stone = new THREE.Mesh(new THREE.DodecahedronGeometry(0.18), stoneMat);
+            stone.position.set(Math.cos(angle) * 0.65, 0.1, Math.sin(angle) * 0.65);
+            campfireGroup.add(stone);
+        }
+
+        const campfireWoodMat = new THREE.MeshStandardMaterial({
+            color: 0x22130a,
+            roughness: 0.9
+        });
+        const fireWoodGeo = new THREE.CylinderGeometry(0.11, 0.14, 1.25, 5);
+
+        const wood1 = new THREE.Mesh(fireWoodGeo, campfireWoodMat);
+        wood1.rotation.set(0.2, 0.4, 0.85); wood1.position.set(0, 0.14, 0);
+        campfireGroup.add(wood1);
+
+        const wood2 = new THREE.Mesh(fireWoodGeo, campfireWoodMat);
+        wood2.rotation.set(-0.3, -0.6, -0.75); wood2.position.set(0, 0.15, 0);
+        campfireGroup.add(wood2);
+
+        const wood3 = new THREE.Mesh(fireWoodGeo, campfireWoodMat);
+        wood3.rotation.set(0.7, 1.2, 0.35); wood3.position.set(0, 0.13, 0);
+        campfireGroup.add(wood3);
+
+        const flamesGroup = new THREE.Group();
+        const flameMat = new THREE.MeshBasicMaterial({ color: 0xff5500 });
+        for (let i = 0; i < 4; i++) {
+            const f = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.75, 4), flameMat);
+            f.position.set((Math.random() - 0.5) * 0.2, 0.45, (Math.random() - 0.5) * 0.2);
+            flamesGroup.add(f);
+        }
+        campfireGroup.add(flamesGroup);
+        scene.add(campfireGroup);
+
+        // --- 11. GÜNDÜZ DUMANI ---
+        const daySmokeSegments = 30;
+        const daySmokeCurve = [];
+        const daySmokeColors = [];
+        for (let i = 0; i < daySmokeSegments; i++) {
+            daySmokeCurve.push(new THREE.Vector3(3.7, 0.45 + i * 0.08, 7.0));
+            daySmokeColors.push(0.85, 0.9, 0.85);
+        }
+        const daySmokeGeo = new THREE.BufferGeometry().setFromPoints(daySmokeCurve);
+        daySmokeGeo.setAttribute('color', new THREE.Float32BufferAttribute(daySmokeColors, 3));
+
+        const daySmokeMat = new THREE.LineBasicMaterial({
+            vertexColors: true,
+            transparent: true,
+            opacity: 0.0
+        });
+        const daySmokeLine = new THREE.Line(daySmokeGeo, daySmokeMat);
+        scene.add(daySmokeLine);
+
+        // Gece Duman Puffs
+        const nightPuffs = [];
+        const puffGeo = new THREE.DodecahedronGeometry(0.2, 1);
+        const puffMat = new THREE.MeshBasicMaterial({ color: 0x48524a, transparent: true, opacity: 0.0 });
+        for (let i = 0; i < 18; i++) {
+            const p = new THREE.Mesh(puffGeo, puffMat.clone());
+            p.position.set(3.7, 0.5, 7.0);
+            scene.add(p);
+            nightPuffs.push({
+                mesh: p,
+                speedY: Math.random() * 0.008 + 0.006,
+                vx: (Math.random() - 0.5) * 0.005,
+                vz: (Math.random() - 0.5) * 0.005,
+                scaleSpeed: Math.random() * 0.005 + 0.004,
+                phase: Math.random() * Math.PI * 2
+            });
+        }
+
+        // --- 12. GÖK CİSİMLERİ ---
+        const sunGroup = new THREE.Group();
+        sunGroup.add(new THREE.Mesh(new THREE.SphereGeometry(2.4, 24, 24), new THREE.MeshBasicMaterial({ color: 0xfff6dd })));
+        const sunHalo = new THREE.Sprite(new THREE.SpriteMaterial({ map: sunGlowTex, blending: THREE.AdditiveBlending, transparent: true, opacity: 0.7 }));
+        sunHalo.scale.set(18, 18, 1); sunGroup.add(sunHalo);
+        scene.add(sunGroup);
+
+        const moonGroup = new THREE.Group();
+        moonGroup.add(new THREE.Mesh(new THREE.SphereGeometry(2.6, 24, 24), new THREE.MeshBasicMaterial({ color: 0xd8ebd9 })));
+        const moonHalo = new THREE.Sprite(new THREE.SpriteMaterial({ map: moonGlowTex, blending: THREE.AdditiveBlending, transparent: true, opacity: 0.85 }));
+        moonHalo.scale.set(22, 22, 1); moonGroup.add(moonHalo);
+        scene.add(moonGroup);
+
+        // --- 13. ATEŞBÖCEKLERİ ---
+        const fireflies = [];
+        for (let i = 0; i < 7; i++) {
+            const fg = new THREE.Group();
+            const light = new THREE.PointLight(0xffb844, 0, 7, 2); fg.add(light);
+            const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: fireflyGlowTex, transparent: true, opacity: 0 }));
+            glow.scale.set(2.4, 2.4, 1); fg.add(glow);
+            fg.position.set((Math.random() - 0.5) * 20, Math.random() * 2.5 + 1.2, (Math.random() - 0.5) * 20);
+            scene.add(fg);
+            fireflies.push({ group: fg, light: light, sprite: glow, basePos: fg.position.clone(), speed: Math.random() * 0.0003 + 0.0002, phase: Math.random() * Math.PI * 2 });
+        }
+
+        // --- 14. AĞAÇLAR ---
+        const treeMat = new THREE.MeshStandardMaterial({
+            color: 0x0c3319,
+            roughness: 0.75
+        });
+        const pineTrunkMat = new THREE.MeshStandardMaterial({ color: 0x1c120a, roughness: 0.85 });
+
+        function plantTree(x, z, scale) {
+            const g = new THREE.Group();
+            const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.12 * scale, 0.25 * scale, 3 * scale, 6), pineTrunkMat);
+            trunk.position.y = 1.5 * scale; g.add(trunk);
+            for (let i = 0; i < 4; i++) {
+                const c = new THREE.Mesh(new THREE.ConeGeometry((2.2 - i * 0.45) * scale, (2.3 - i * 0.3) * scale, 8), treeMat);
+                c.position.y = (2.2 + i * 1.25) * scale; g.add(c);
+            }
+            g.position.set(x, 0, z); scene.add(g);
+        }
+
+        for (let i = 0; i < 70; i++) {
+            const x = (Math.random() - 0.5) * 80;
+            const z = (Math.random() - 0.5) * 80 - 15;
+
+            const inViewCorridor = (x > -5 && x < 8.5 && z > 1.5 && z < 20);
+            const distCabin = Math.hypot(x - 4.5, z - 0);
+            const distCamp = Math.hypot(x - 3.7, z - 7.0);
+
+            if (!inViewCorridor && !isNearRiver(x, z, 5.2) && distCabin > 5.5 && distCamp > 4.5) {
+                plantTree(x, z, Math.random() * 0.4 + 0.85);
+            }
+        }
+
+        for (let i = 0; i < 35; i++) {
+            const x = -Math.random() * 20 - 18;
+            const z = (Math.random() - 0.5) * 75 - 5;
+            if (!isNearRiver(x, z, 5.0)) plantTree(x, z, Math.random() * 0.5 + 0.95);
+        }
+
+        for (let i = 0; i < 42; i++) {
+            const x = Math.random() * 25 + 13;
+            const z = (Math.random() - 0.5) * 75 - 5;
+            plantTree(x, z, Math.random() * 0.5 + 0.95);
+        }
+
+        plantTree(-24, 15, 1.45); plantTree(-27, 19, 1.6);
+        plantTree(17, 16, 1.45); plantTree(21, 19, 1.6);
+
+        // --- 15. DOĞRUDAN DITHERING ÇIKTI SİSTEMİ (BAYER SHADER DOĞRUDAN DEVREDE) ---
+        const postScene = new THREE.Scene();
+        const postCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+        const ditherShaderMaterial = new THREE.ShaderMaterial({
+            uniforms: {
+                tDiffuse: { value: null },
+                uResolution: { value: new THREE.Vector2(window.innerWidth, window.innerHeight) },
+                uPixelSize: { value: PIXEL_BLOCK_SIZE },
+                uColorLevels: { value: 14.0 },
+                uDitherStrength: { value: 0.65 }
+            },
+            vertexShader: `
+                varying vec2 vUv;
+                void main() {
+                    vUv = uv;
+                    gl_Position = vec4(position.xy, 0.0, 1.0);
+                }
+            `,
+            fragmentShader: `
+                uniform sampler2D tDiffuse;
+                uniform vec2 uResolution;
+                uniform float uPixelSize;
+                uniform float uColorLevels;
+                uniform float uDitherStrength;
+                varying vec2 vUv;
+
+                float bayer4(vec2 p) {
+                    vec2 b = floor(mod(p, 4.0));
+                    if (b.y < 0.5) {
+                        if (b.x < 0.5) return 0.0 / 16.0;
+                        if (b.x < 1.5) return 8.0 / 16.0;
+                        if (b.x < 2.5) return 2.0 / 16.0;
+                        return 10.0 / 16.0;
+                    } else if (b.y < 1.5) {
+                        if (b.x < 0.5) return 12.0 / 16.0;
+                        if (b.x < 1.5) return 4.0 / 16.0;
+                        if (b.x < 2.5) return 14.0 / 16.0;
+                        return 6.0 / 16.0;
+                    } else if (b.y < 2.5) {
+                        if (b.x < 0.5) return 3.0 / 16.0;
+                        if (b.x < 1.5) return 11.0 / 16.0;
+                        if (b.x < 2.5) return 1.0 / 16.0;
+                        return 9.0 / 16.0;
+                    } else {
+                        if (b.x < 0.5) return 15.0 / 16.0;
+                        if (b.x < 1.5) return 7.0 / 16.0;
+                        if (b.x < 2.5) return 13.0 / 16.0;
+                        return 5.0 / 16.0;
+                    }
+                }
+
+                void main() {
+                    vec2 cell = floor(gl_FragCoord.xy / uPixelSize);
+                    vec2 sampleUv = (cell * uPixelSize + (uPixelSize * 0.5)) / uResolution;
+                    vec4 bakedColor = texture2D(tDiffuse, sampleUv);
+
+                    // Bayer Dithering
+                    float dither = (bayer4(cell) - 0.5) * uDitherStrength;
+
+                    // 14 Renk Basamağı Kuantizasyonu
+                    vec3 col = bakedColor.rgb + (dither / uColorLevels);
+                    vec3 q = floor(col * uColorLevels + 0.5) / uColorLevels;
+
+                    // Çamurlaşmayı önleyen yumuşak taban koruması
+                    q = max(q, bakedColor.rgb * 0.25);
+
+                    gl_FragColor = vec4(clamp(q, 0.0, 1.0), 1.0);
+                }
+            `,
+            depthTest: false,
+            depthWrite: false
+        });
+
+        const displayQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), ditherShaderMaterial);
+        displayQuad.frustumCulled = false;
+        postScene.add(displayQuad);
+
+        // --- 16. 18 FPS RENDER DÖNGÜSÜ ---
+        let lastFrameTime = 0;
+
+        function animate(now) {
+            requestAnimationFrame(animate);
+
+            const delta = now - lastFrameTime;
+            if (delta < FRAME_INTERVAL) return;
+            lastFrameTime = now - (delta % FRAME_INTERVAL);
+
+            riverTex.offset.y += 0.0012;
+
+            const date = new Date();
+            const hour = date.getHours() + date.getMinutes() / 60 + date.getSeconds() / 3600;
+
+            let dayFactor = 0.0;
+            if (hour >= 6.5 && hour < 19.5) {
+                if (hour < 8.0) dayFactor = (hour - 6.5) / 1.5;
+                else if (hour > 17.5) dayFactor = (19.5 - hour) / 2.0;
+                else dayFactor = 1.0;
+            }
+            const nightFactor = 1.0 - dayFactor;
+
+            const sunAngle = ((hour - 6.0) / 24.0) * Math.PI * 2;
+            const orbitRadius = 65;
+            const sunX = Math.cos(sunAngle) * orbitRadius;
+            const sunY = Math.sin(sunAngle) * (orbitRadius * 0.6);
+            const sunZ = -28 + Math.sin(sunAngle * 0.5) * 10;
+
+            sunGroup.position.set(sunX, Math.max(-10, sunY), sunZ);
+            sunLight.position.set(sunX, Math.max(0, sunY), sunZ);
+
+            moonGroup.position.set(-sunX, Math.max(-10, -sunY), sunZ - 10);
+            moonLight.position.set(-sunX, -sunY, sunZ - 10);
+
+            let currentSky;
+            if (dayFactor > 0.8) {
+                currentSky = new THREE.Color(0x356e54);
+                if (scene.fog) { scene.fog.near = 55; scene.fog.far = 185; }
+            } else if (dayFactor > 0.1) {
+                const sunsetT = (dayFactor - 0.1) / 0.7;
+                currentSky = new THREE.Color(0x422a18).lerp(new THREE.Color(0x356e54), sunsetT);
+                if (scene.fog) { scene.fog.near = 40; scene.fog.far = 150; }
+            } else {
+                currentSky = new THREE.Color(0x020503);
+                if (scene.fog) { scene.fog.near = 28; scene.fog.far = 120; }
+            }
+
+            scene.background = currentSky;
+            if (scene.fog) scene.fog.color.copy(currentSky);
+
+            sunLight.intensity = dayFactor * 2.8;
+            moonLight.intensity = nightFactor * 0.9;
+            hemiLight.intensity = 0.5 + 1.2 * dayFactor;
+
+            sunGroup.visible = dayFactor > 0.05;
+            moonGroup.visible = nightFactor > 0.05;
+
+            // Ateş & Duman
+            if (nightFactor > 0.3) {
+                flamesGroup.visible = true;
+                const flicker = Math.sin(now * 0.008) * 0.25 + 1.5;
+                fireLight.intensity = flicker * nightFactor;
+                flamesGroup.scale.set(1, flicker * 0.7, 1);
+
+                cabinWindowMat.color.setHex(0xffaa22);
+                windowLight.intensity = 1.8 * nightFactor;
+
+                daySmokeMat.opacity = 0.0;
+                nightPuffs.forEach(p => {
+                    p.mesh.material.opacity = 0.45 * nightFactor;
+                    p.mesh.position.y += p.speedY;
+                    p.mesh.position.x += p.vx;
+                    p.mesh.position.z += p.vz;
+                    p.mesh.scale.addScalar(p.scaleSpeed);
+
+                    if (p.mesh.position.y > 4.5) {
+                        p.mesh.position.set(3.7, 0.45, 7.0);
+                        p.mesh.scale.set(1, 1, 1);
+                    }
+                });
+            } else {
+                flamesGroup.visible = false;
+                fireLight.intensity = 0;
+                windowLight.intensity = 0;
+                cabinWindowMat.color.setHex(0x15222b);
+
+                nightPuffs.forEach(p => p.mesh.material.opacity = 0.0);
+
+                daySmokeMat.opacity = 0.7 * dayFactor;
+                const pos = daySmokeGeo.attributes.position;
+                const colAttr = daySmokeGeo.attributes.color;
+
+                const baseSmokeCol = new THREE.Color(0xd2e2d6);
+
+                if (pos && colAttr) {
+                    for (let i = 0; i < daySmokeSegments; i++) {
+                        const u = i / daySmokeSegments;
+                        const y = 0.45 + i * 0.08;
+
+                        const t = now * 0.0004;
+                        const waveX = Math.sin(y * 2.0 + t) * (0.02 * i) + Math.sin(t * 1.5) * 0.06;
+                        const waveZ = Math.cos(y * 1.6 + t * 0.8) * (0.015 * i);
+
+                        pos.setXYZ(i, 3.7 + waveX, y, 7.0 + waveZ);
+
+                        const fadeToSky = Math.pow(u, 1.2);
+                        const blendedCol = baseSmokeCol.clone().lerp(currentSky, fadeToSky);
+                        colAttr.setXYZ(i, blendedCol.r, blendedCol.g, blendedCol.b);
+                    }
+                    pos.needsUpdate = true;
+                    colAttr.needsUpdate = true;
+                }
+            }
+
+            // Ateşböcekleri
+            fireflies.forEach(f => {
+                const angle = now * f.speed + f.phase;
+                f.group.position.x = f.basePos.x + Math.sin(angle) * 4.0;
+                f.group.position.y = f.basePos.y + Math.sin(angle * 1.3) * 1.0;
+                f.group.position.z = f.basePos.z + Math.cos(angle * 0.8) * 3.5;
+
+                const pulse = (Math.sin(now * 0.0015 + f.phase) * 0.35 + 0.65) * nightFactor;
+                f.light.intensity = 1.6 * pulse;
+                f.sprite.material.opacity = 0.65 * pulse;
+            });
+
+            // 1. Sahneyi tam 1080p belleğe al
+            renderer.setRenderTarget(sceneBuffer);
+            renderer.render(scene, camera);
+
+            // 2. Dithering Efektini Doğrudan Ekrana Bas
+            ditherShaderMaterial.uniforms.tDiffuse.value = sceneBuffer.texture;
+            renderer.setRenderTarget(null);
+            renderer.render(postScene, postCamera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+
+            sceneBuffer.dispose();
+            sceneBuffer = new THREE.WebGLRenderTarget(window.innerWidth, window.innerHeight, {
+                minFilter: THREE.LinearFilter,
+                magFilter: THREE.LinearFilter,
+                format: THREE.RGBAFormat
+            });
+
+            ditherShaderMaterial.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
+        });
+
+        requestAnimationFrame(animate);
+    </script>
+</body>
+</html>
